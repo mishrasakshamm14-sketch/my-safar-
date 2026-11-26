@@ -5,8 +5,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 def _parse_origins(raw: Optional[str]) -> List[str]:
+    origins: List[str] = []
     if not raw:
-        return [
+        origins = [
             "http://localhost:3000",
             "http://127.0.0.1:3000",
             "http://localhost:5173",
@@ -14,7 +15,15 @@ def _parse_origins(raw: Optional[str]) -> List[str]:
             "http://localhost:8000",
             "http://127.0.0.1:8000",
         ]
-    return [origin.strip() for origin in raw.split(",") if origin.strip() and origin.strip() != "*"]
+    else:
+        origins = [origin.strip() for origin in raw.split(",") if origin.strip() and origin.strip() != "*"]
+
+    for env_host in (os.getenv("VERCEL_URL"), os.getenv("VERCEL_PROJECT_PRODUCTION_URL")):
+        if env_host:
+            https_origin = f"https://{env_host.strip()}"
+            if https_origin not in origins:
+                origins.append(https_origin)
+    return origins
 
 
 def _resolve_database_url() -> str:
