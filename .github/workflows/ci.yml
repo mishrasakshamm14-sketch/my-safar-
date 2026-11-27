@@ -17,10 +17,12 @@ jobs:
           python-version: "3.12"
       - name: Install backend dependencies
         run: pip install -r services/api/requirements.txt pytest httpx
-      - name: Run API & security tests
+      - name: Initialize test database & run API + security tests
         env:
           PYTHONPATH: services/api
-        run: pytest tests/api -v
+        run: |
+          python -c "from app.db.seed import seed_database; seed_database()"
+          pytest tests/api -v
 
   frontend-build:
     name: Frontend TypeScript & Vite Build
