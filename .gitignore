@@ -31,6 +31,7 @@ __pycache__/
 
 # Build Outputs & Logs
 apps/web/dist/
+public/
 dist/
 build/
 *.log
@@ -41,3 +42,6 @@ npm-debug.log*
 .idea/
 .DS_Store
 Thumbs.db
+
+.vercel
+.env*
