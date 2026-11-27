@@ -121,8 +121,8 @@ safar/
 
 ### 1. Clone & Configure Environment
 ```bash
-git clone https://github.com/<your-username>/safar.git
-cd safar
+git clone https://github.com/mishrasakshamm14-sketch/mysafar.git
+cd mysafar
 cp .env.example .env
 ```
 *(For quick local dev, SQLite works out of the box if `DATABASE_URL` is omitted.)*

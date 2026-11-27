@@ -13,7 +13,7 @@ Sensitive files (`.env`, `.env.local`, `.vercel/`, `safar.db`, `.venv/`, `.tools
 1. Create a new repository named `safar` at [github.com/new](https://github.com/new).
 2. From the repository root, connect and push:
    ```bash
-   git remote add origin https://github.com/<YOUR-GITHUB-USERNAME>/safar.git
+   git remote add origin https://github.com/mishrasakshamm14-sketch/mysafar.git
    git branch -M main
    git push -u origin main
    ```
