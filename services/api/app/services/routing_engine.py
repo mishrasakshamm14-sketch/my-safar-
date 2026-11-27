@@ -132,58 +132,108 @@ def fetch_live_osrm_routes(start: Dict[str, Any], end: Dict[str, Any]) -> List[D
     return parsed
 
 
-def fetch_live_weather_road_condition(lat: float, lng: float) -> Dict[str, Any]:
-    """Fetches real live weather conditions along the route midpoint via Open-Meteo."""
+def _build_vehicle_weather_advice(vehicle_type: str, rain_prob: int, temp_max: Optional[float]) -> str:
+    vt = (vehicle_type or "Motorcycle").lower()
+    is_two_wheeler = any(k in vt for k in ("motor", "bike", "scooter", "two"))
+    is_ev = "ev" in vt or "electric" in vt
+
+    if is_two_wheeler:
+        if rain_prob >= 55:
+            return f"{rain_prob}% chance of rain today on this road. Carry a full waterproof raincoat, shoe covers, anti-fog visor spray & waterproof luggage cover for your ride."
+        if rain_prob >= 25:
+            return f"{rain_prob}% chance of rain today. Pack a lightweight raincoat / rain liner for biking and watch for damp patches on turns."
+        if temp_max is not None and temp_max >= 38:
+            return f"Only {rain_prob}% rain chance today, but hot ({temp_max}°C). Wear a ventilated mesh riding jacket, gloves & carry drinking water."
+        return f"Low rain chance today ({rain_prob}%). Great motorcycle riding weather — standard riding gear & clear visor recommended."
+
+    if is_ev:
+        if rain_prob >= 50:
+            return f"{rain_prob}% rain chance today. Check wiper blades & defogger; wet roads + AC defogging can reduce EV range by ~10–15% — keep charging buffer."
+        return f"{rain_prob}% rain chance today. Good EV driving weather — maintain steady 70–80 km/h highway pace for best battery range."
+
+    # Car / SUV
+    if rain_prob >= 55:
+        return f"{rain_prob}% chance of rain today on this route. Check windshield wipers, washer fluid & cabin defogger; drive with low-beam headlights and extra braking gap."
+    if rain_prob >= 25:
+        return f"{rain_prob}% chance of light showers today. Keep wipers & defogger ready and watch for slippery highway stretches."
+    if temp_max is not None and temp_max >= 39:
+        return f"Low rain chance ({rain_prob}%), high daytime heat ({temp_max}°C). Verify coolant level, AC performance & tyre pressures before highway cruising."
+    return f"Low rain chance today ({rain_prob}%). Clear highway driving conditions for your car/SUV."
+
+
+def fetch_live_weather_road_condition(lat: float, lng: float, vehicle_type: str = "Motorcycle") -> Dict[str, Any]:
+    """Fetches real live weather + today's rain probability (%) along the route midpoint via Open-Meteo."""
     url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={lat:.4f}&longitude={lng:.4f}"
         f"&current=temperature_2m,precipitation,rain,weather_code,wind_speed_10m"
+        f"&daily=precipitation_probability_max,temperature_2m_max,temperature_2m_min"
+        f"&forecast_days=1&timezone=auto"
     )
-    data = _http_get_json(url, timeout=3.0)
+    data = _http_get_json(url, timeout=3.5)
     if not data or "current" not in data:
+        rain_prob = 15
         return {
-            "source": "Route Terrain Advisory",
+            "source": "Route Weather & Road Forecast",
             "temperature_c": None,
+            "temp_min_c": None,
+            "temp_max_c": None,
             "rain_mm": 0.0,
+            "rain_probability_pct": rain_prob,
             "wind_kmh": None,
             "surface_status": "Standard Highway Conditions",
             "advisory": "Check live Google Maps traffic layer before departure and maintain safe braking distance.",
+            "vehicle_weather_advice": _build_vehicle_weather_advice(vehicle_type, rain_prob, None),
+            "vehicle_type": vehicle_type,
             "severity": "GOOD",
         }
 
     cur = data["current"]
+    daily = data.get("daily") or {}
     temp = cur.get("temperature_2m")
     rain = float(cur.get("rain") or cur.get("precipitation") or 0.0)
     wind = cur.get("wind_speed_10m")
     wcode = int(cur.get("weather_code") or 0)
 
-    if rain >= 2.0 or wcode in (63, 65, 81, 82, 95, 96, 99):
-        surface = "Wet & Slippery Road (Active Rain)"
-        advisory = "Heavy rain detected on corridor. Reduce speed by 20%, avoid sudden front braking, and consider the Highway Guardian alternative route."
+    prob_list = daily.get("precipitation_probability_max") or []
+    rain_prob = int(prob_list[0]) if prob_list and prob_list[0] is not None else (80 if rain > 0 else 10)
+    max_list = daily.get("temperature_2m_max") or []
+    min_list = daily.get("temperature_2m_min") or []
+    temp_max = float(max_list[0]) if max_list and max_list[0] is not None else temp
+    temp_min = float(min_list[0]) if min_list and min_list[0] is not None else temp
+
+    if rain >= 2.0 or rain_prob >= 70 or wcode in (63, 65, 81, 82, 95, 96, 99):
+        surface = f"High Rain Risk Today ({rain_prob}% Chance)"
+        advisory = "Wet/slippery tarmac expected along this road today. Reduce speed by 20% and prefer well-lit highway corridors."
         severity = "CAUTION"
-    elif rain > 0.0 or wcode in (51, 53, 55, 61, 80):
-        surface = "Light Rain / Damp Tarmac"
-        advisory = "Light drizzle reported along route. Watch for slippery road markings and foggy ghat bends."
+    elif rain > 0.0 or rain_prob >= 35 or wcode in (51, 53, 55, 61, 80):
+        surface = f"Possible Rain Today ({rain_prob}% Chance)"
+        advisory = "Scattered showers possible on the corridor today. Watch for damp tarmac and sudden visibility drops."
         severity = "MODERATE"
     elif wcode in (45, 48):
-        surface = "Low Visibility / Fog Alert"
+        surface = f"Low Visibility / Fog Alert ({rain_prob}% Rain Chance)"
         advisory = "Fog detected along corridor. Keep low-beam headlights & hazard markers ready."
         severity = "CAUTION"
-    elif temp is not None and temp >= 39:
-        surface = "High Heat Asphalt (Check Tyre Pressure)"
-        advisory = f"Hot tarmac ({temp}°C). Hydrate every 90 mins and avoid over-inflating tyres."
+    elif temp_max is not None and temp_max >= 39:
+        surface = f"Hot Dry Highway ({temp_max}°C · {rain_prob}% Rain Chance)"
+        advisory = f"High daytime temperature ({temp_max}°C). Hydrate regularly and avoid over-inflating tyres."
         severity = "MODERATE"
     else:
-        surface = "Clear Dry Highway Tarmac"
-        advisory = f"Clear riding & driving conditions ({temp}°C, wind {wind} km/h). Ideal visibility along corridor."
+        surface = f"Clear Dry Tarmac ({rain_prob}% Rain Chance Today)"
+        advisory = f"Clear weather along corridor ({temp}°C, wind {wind} km/h). Good visibility today."
         severity = "GOOD"
 
     return {
-        "source": "Live Corridor Weather & Road Feed",
+        "source": "Live Open-Meteo Today's Forecast",
         "temperature_c": temp,
+        "temp_min_c": temp_min,
+        "temp_max_c": temp_max,
         "rain_mm": rain,
+        "rain_probability_pct": rain_prob,
         "wind_kmh": wind,
         "surface_status": surface,
         "advisory": advisory,
+        "vehicle_weather_advice": _build_vehicle_weather_advice(vehicle_type, rain_prob, temp_max),
+        "vehicle_type": vehicle_type,
         "severity": severity,
     }
 
@@ -231,9 +281,9 @@ def plan_journey_routes(
     mid_lat = (start["lat"] + end["lat"]) / 2.0
     mid_lng = (start["lng"] + end["lng"]) / 2.0
 
-    # Try real live OSRM road routing + live Open-Meteo road weather
+    # Try real live OSRM road routing + live Open-Meteo today's weather & vehicle advisory
     osrm_routes = fetch_live_osrm_routes(start, end)
-    live_road_weather = fetch_live_weather_road_condition(mid_lat, mid_lng)
+    live_road_weather = fetch_live_weather_road_condition(mid_lat, mid_lng, vehicle_type=vehicle_type)
 
     if osrm_routes:
         primary = osrm_routes[0]

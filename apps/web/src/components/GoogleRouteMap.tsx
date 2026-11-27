@@ -11,10 +11,15 @@ interface GoogleRouteMapProps {
   liveRoadCondition?: {
     source?: string;
     temperature_c?: number | null;
+    temp_min_c?: number | null;
+    temp_max_c?: number | null;
     rain_mm?: number;
+    rain_probability_pct?: number;
     wind_kmh?: number | null;
     surface_status?: string;
     advisory?: string;
+    vehicle_weather_advice?: string;
+    vehicle_type?: string;
     severity?: string;
   };
   alternativeRoadSuggestion?: {
@@ -138,12 +143,24 @@ export const GoogleRouteMap: React.FC<GoogleRouteMapProps> = ({
                 <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               )}
               <div>
-                <div className="font-bold uppercase tracking-wider text-[10px] opacity-85">
-                  Live Corridor Road Condition
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold uppercase tracking-wider text-[10px] opacity-85">
+                    Today's Route Weather & Road Condition
+                  </span>
+                  {typeof liveRoadCondition.rain_probability_pct === 'number' && (
+                    <span className="bg-black/30 px-2 py-0.5 rounded-full text-[10px] font-extrabold">
+                      Rain Probability: {liveRoadCondition.rain_probability_pct}%
+                    </span>
+                  )}
+                  {liveRoadCondition.temp_min_c != null && liveRoadCondition.temp_max_c != null && (
+                    <span className="text-[10px] opacity-85">
+                      {Math.round(liveRoadCondition.temp_min_c)}°–{Math.round(liveRoadCondition.temp_max_c)}°C
+                    </span>
+                  )}
                 </div>
                 <div className="font-bold text-sm mt-0.5">{liveRoadCondition.surface_status}</div>
                 <p className="text-[11px] opacity-90 mt-0.5 leading-relaxed">
-                  {liveRoadCondition.advisory}
+                  {liveRoadCondition.vehicle_weather_advice || liveRoadCondition.advisory}
                 </p>
               </div>
             </div>

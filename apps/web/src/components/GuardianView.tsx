@@ -4,16 +4,30 @@ import {
   Phone,
   CheckCircle2,
   UserPlus,
-  Radio,
   Car,
   Trash2,
   MessageSquare,
   Bluetooth,
   AlertCircle,
   MapPin,
+  Volume2,
+  RefreshCw,
+  ShieldCheck,
+  Activity,
 } from 'lucide-react';
 import { Language } from '../types';
 import { api } from '../lib/api';
+import {
+  EmergencyAlarmAudio,
+  PairedBluetoothVehicle,
+  SensorSnapshot,
+  attemptBleAutoReconnect,
+  isWebBluetoothSupported,
+  loadSavedBluetoothConfig,
+  requestMonitoringWakeLock,
+  saveBluetoothConfig,
+  scanAndConnectBleVehicle,
+} from '../lib/bluetoothSos';
 
 interface GuardianProps {
   lang: Language;
@@ -22,12 +36,16 @@ interface GuardianProps {
 }
 
 const MAX_CONTACTS = 5;
+const COUNTDOWN_SECONDS = 15;
 
 export const GuardianView: React.FC<GuardianProps> = ({
   userVehicles = [],
   activeRouteLabel = '',
 }) => {
-  // User's REAL registered emergency contacts (max 5, zero fake defaults!)
+  // Persisted Bluetooth Auto-SOS preferences
+  const savedCfg = loadSavedBluetoothConfig();
+
+  // Emergency Contacts (strict max 5)
   const [contacts, setContacts] = useState<any[]>([]);
   const [loadingContacts, setLoadingContacts] = useState(true);
   const [contactName, setContactName] = useState('');
@@ -37,57 +55,189 @@ export const GuardianView: React.FC<GuardianProps> = ({
   const [contactError, setContactError] = useState<string | null>(null);
   const [savingContact, setSavingContact] = useState(false);
 
-  // Connect with Car or Bike + Collision Sensor State
-  const [connectedVehicle, setConnectedVehicle] = useState<string>(
+  // Vehicle selection + Real Bluetooth Vehicle Connect state
+  const [selectedGarageVehicle, setSelectedGarageVehicle] = useState<string>(
     userVehicles.length > 0
       ? userVehicles[0].nickname || `${userVehicles[0].make} ${userVehicles[0].model}`
       : ''
   );
-  const [connectionMode, setConnectionMode] = useState<'bluetooth_obd' | 'phone_mount'>('phone_mount');
-  const [isVehicleConnected, setIsVehicleConnected] = useState(false);
-  const [sensorStatus, setSensorStatus] = useState<string>('Disconnected — Connect your car or bike to arm collision detection.');
-  const [liveGps, setLiveGps] = useState<{ lat: number; lng: number } | null>(null);
+  const [pairedDevice, setPairedDevice] = useState<PairedBluetoothVehicle | null>(savedCfg.device);
+  const [btConnected, setBtConnected] = useState<boolean>(false);
+  const [btScanning, setBtScanning] = useState<boolean>(false);
+  const [autoReconnect, setAutoReconnect] = useState<boolean>(savedCfg.autoReconnect);
+  const [autoSosEnabled, setAutoSosEnabled] = useState<boolean>(savedCfg.autoSosEnabled);
+  const [safeTestMode, setSafeTestMode] = useState<boolean>(savedCfg.safeTestMode);
+  const [btNotice, setBtNotice] = useState<{ type: 'info' | 'warn' | 'ok'; text: string } | null>(null);
+  const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
 
-  // Collision countdown & SOS dispatch state
+  // Live Multi-Sensor Telemetry (Accelerometer + Gyroscope + GPS)
+  const [sensor, setSensor] = useState<SensorSnapshot>({
+    gForce: 1.0,
+    tiltDeg: 0,
+    rotationRateDps: 0,
+    speedKmh: null,
+    lat: null,
+    lng: null,
+  });
+  const [sensorAvailabilityNote, setSensorAvailabilityNote] = useState<string | null>(null);
+
+  // 15-Second Alarm Countdown & SOS Dispatch State
   const [activeEvent, setActiveEvent] = useState<any | null>(null);
-  const [countdown, setCountdown] = useState(20);
+  const [countdown, setCountdown] = useState<number>(COUNTDOWN_SECONDS);
   const [sosDispatched, setSosDispatched] = useState<any | null>(null);
-  const timerRef = useRef<any>(null);
+  const [testAlertPreview, setTestAlertPreview] = useState<string | null>(null);
+
+  const bleDeviceRef = useRef<any | null>(null);
+  const alarmRef = useRef<EmergencyAlarmAudio>(new EmergencyAlarmAudio());
+  const timerRef = useRef<number | null>(null);
+  const wakeLockRef = useRef<any | null>(null);
+  const lastSpeedKmhRef = useRef<number | null>(null);
+  const activeEventRef = useRef<any | null>(null);
+  const autoReconnectRef = useRef<boolean>(autoReconnect);
+
+  useEffect(() => {
+    activeEventRef.current = activeEvent;
+  }, [activeEvent]);
+
+  useEffect(() => {
+    autoReconnectRef.current = autoReconnect;
+  }, [autoReconnect]);
+
+  // Persist user preferences cleanly
+  useEffect(() => {
+    saveBluetoothConfig({
+      device: pairedDevice,
+      autoReconnect,
+      autoSosEnabled,
+      safeTestMode,
+    });
+  }, [pairedDevice, autoReconnect, autoSosEnabled, safeTestMode]);
 
   useEffect(() => {
     loadContacts();
-    // Acquire live GPS coordinate from user's browser if permitted
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => setLiveGps({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-        () => {}
-      );
+    if (!isWebBluetoothSupported()) {
+      setBtNotice({
+        type: 'warn',
+        text: 'Web Bluetooth (BLE) is unavailable in this browser. Use Chrome/Edge on Android or Desktop for direct BLE pairing, or link a Bluetooth Classic vehicle already paired in your phone OS settings.',
+      });
     }
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
+      alarmRef.current.stop();
+      wakeLockRef.current?.release?.().catch(() => {});
     };
   }, []);
 
   useEffect(() => {
-    if (!connectedVehicle && userVehicles.length > 0) {
-      setConnectedVehicle(userVehicles[0].nickname || `${userVehicles[0].make} ${userVehicles[0].model}`);
+    if (!selectedGarageVehicle && userVehicles.length > 0) {
+      setSelectedGarageVehicle(userVehicles[0].nickname || `${userVehicles[0].make} ${userVehicles[0].model}`);
     }
   }, [userVehicles]);
 
-  // Listen to real mobile accelerometer G-force when vehicle collision monitoring is armed
+  // Real Multi-Sensor Accident Monitoring (Active automatically when Bluetooth connected & Automatic SOS enabled)
+  const monitoringActive = btConnected && autoSosEnabled;
+
   useEffect(() => {
-    if (!isVehicleConnected) return;
-    const handleMotion = (event: DeviceMotionEvent) => {
-      const acc = event.accelerationIncludingGravity;
-      if (!acc) return;
-      const g = Math.sqrt((acc.x || 0) ** 2 + (acc.y || 0) ** 2 + (acc.z || 0) ** 2) / 9.81;
-      if (g >= 4.2 && !activeEvent) {
-        triggerCollisionCountdown(Number(g.toFixed(1)));
+    if (!monitoringActive) {
+      wakeLockRef.current?.release?.().catch(() => {});
+      wakeLockRef.current = null;
+      setWakeLockActive(false);
+      return;
+    }
+
+    let watchId: number | null = null;
+    let cancelled = false;
+
+    // 1. Keep screen/sensor alive within OS limits via Screen Wake Lock
+    const acquireLock = async () => {
+      const lock = await requestMonitoringWakeLock();
+      if (!cancelled && lock) {
+        wakeLockRef.current = lock;
+        setWakeLockActive(true);
       }
     };
+    acquireLock();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && monitoringActive) {
+        acquireLock();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    // 2. Real GPS Watch (live coordinates + sudden speed drop detection)
+    if ('geolocation' in navigator) {
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const spd = pos.coords.speed != null && pos.coords.speed >= 0 ? Math.round(pos.coords.speed * 3.6) : null;
+          const prevSpd = lastSpeedKmhRef.current;
+          lastSpeedKmhRef.current = spd;
+          setSensor((s) => ({
+            ...s,
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            speedKmh: spd,
+          }));
+          // Sudden GPS speed drop (> 45 km/h drop to near stop) paired with impact monitored below
+          if (prevSpd !== null && spd !== null && prevSpd - spd >= 45 && spd <= 5 && !activeEventRef.current) {
+            triggerAccidentCountdown(4.2, 70, prevSpd, false);
+          }
+        },
+        () => {
+          setSensorAvailabilityNote('GPS location permission is unavailable — grant Location access for live GPS coordinates in SOS alerts.');
+        },
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+      );
+    } else {
+      setSensorAvailabilityNote('GPS sensor unavailable on this device.');
+    }
+
+    // 3. Real Accelerometer + Gyroscope Motion Fusion
+    const handleMotion = (event: DeviceMotionEvent) => {
+      const acc = event.accelerationIncludingGravity;
+      const rot = event.rotationRate;
+      const g = acc
+        ? Math.sqrt((acc.x || 0) ** 2 + (acc.y || 0) ** 2 + (acc.z || 0) ** 2) / 9.81
+        : 1.0;
+      const rotDps = rot
+        ? Math.sqrt((rot.alpha || 0) ** 2 + (rot.beta || 0) ** 2 + (rot.gamma || 0) ** 2)
+        : 0;
+
+      setSensor((s) => ({
+        ...s,
+        gForce: Number(g.toFixed(2)),
+        rotationRateDps: Math.round(rotDps),
+      }));
+
+      // Potential accident threshold: high G-force impact (>= 4.0g) OR impact (>= 3.2g) + severe angular shock (>= 180 deg/s)
+      if ((g >= 4.0 || (g >= 3.2 && rotDps >= 180)) && !activeEventRef.current) {
+        triggerAccidentCountdown(Number(g.toFixed(1)), Math.min(90, Math.round(rotDps / 3)), lastSpeedKmhRef.current || 0, false);
+      }
+    };
+
+    const handleOrientation = (event: DeviceOrientationEvent) => {
+      const beta = Math.abs(event.beta || 0);
+      const gamma = Math.abs(event.gamma || 0);
+      const tilt = Math.round(Math.max(beta > 90 ? 180 - beta : beta, gamma));
+      setSensor((s) => ({ ...s, tiltDeg: tilt }));
+    };
+
     window.addEventListener('devicemotion', handleMotion);
-    return () => window.removeEventListener('devicemotion', handleMotion);
-  }, [isVehicleConnected, activeEvent]);
+    window.addEventListener('deviceorientation', handleOrientation);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('devicemotion', handleMotion);
+      window.removeEventListener('deviceorientation', handleOrientation);
+      if (watchId !== null && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+      wakeLockRef.current?.release?.().catch(() => {});
+      wakeLockRef.current = null;
+      setWakeLockActive(false);
+    };
+  }, [monitoringActive]);
 
   const loadContacts = async () => {
     setLoadingContacts(true);
@@ -99,6 +249,111 @@ export const GuardianView: React.FC<GuardianProps> = ({
     } finally {
       setLoadingContacts(false);
     }
+  };
+
+  const requestIosMotionPermissions = async () => {
+    try {
+      if (typeof (DeviceMotionEvent as any) !== 'undefined' && typeof (DeviceMotionEvent as any).requestPermission === 'function') {
+        const res = await (DeviceMotionEvent as any).requestPermission();
+        if (res !== 'granted') {
+          setSensorAvailabilityNote('Accelerometer permission was denied. Enable Motion & Orientation access in browser settings.');
+        }
+      }
+      if (typeof (DeviceOrientationEvent as any) !== 'undefined' && typeof (DeviceOrientationEvent as any).requestPermission === 'function') {
+        await (DeviceOrientationEvent as any).requestPermission();
+      }
+    } catch {
+      // ignore on non-iOS browsers
+    }
+  };
+
+  // Real Web Bluetooth Scan & Pair
+  const handleScanAndPairBle = async () => {
+    setBtNotice(null);
+    setBtScanning(true);
+    await requestIosMotionPermissions();
+    try {
+      const { device, info } = await scanAndConnectBleVehicle(async (disconnectedName) => {
+        // CRITICAL: Never trigger SOS simply because Bluetooth disconnected!
+        setBtConnected(false);
+        setBtNotice({
+          type: 'warn',
+          text: `Bluetooth disconnected from "${disconnectedName}". SOS was NOT triggered. ${
+            autoReconnectRef.current ? 'Attempting automatic reconnection...' : 'Reconnect manually when back in your vehicle.'
+          }`,
+        });
+
+        if (autoReconnectRef.current && bleDeviceRef.current) {
+          setTimeout(async () => {
+            const reconnected = await attemptBleAutoReconnect(bleDeviceRef.current);
+            if (reconnected) {
+              setBtConnected(true);
+              setBtNotice({
+                type: 'ok',
+                text: `Automatically reconnected to "${disconnectedName}". Accident monitoring resumed.`,
+              });
+            }
+          }, 3000);
+        }
+      });
+
+      bleDeviceRef.current = device;
+      setPairedDevice(info);
+      setBtConnected(true);
+      setBtNotice({
+        type: 'ok',
+        text: `Connected to "${info.name}" via ${info.protocol}. ${info.telemetryNote}`,
+      });
+    } catch (err: any) {
+      setBtNotice({
+        type: 'warn',
+        text: err?.message || 'Bluetooth scan cancelled or unavailable on this browser.',
+      });
+    } finally {
+      setBtScanning(false);
+    }
+  };
+
+  // Link Bluetooth Classic vehicle already paired at OS level (Car stereo / Motorcycle intercom)
+  const handleConnectClassicVehicle = async () => {
+    const label = selectedGarageVehicle.trim() || pairedDevice?.name || '';
+    if (!label) {
+      setBtNotice({
+        type: 'warn',
+        text: 'Select a vehicle from your garage or enter your car/bike Bluetooth name first.',
+      });
+      return;
+    }
+    await requestIosMotionPermissions();
+    const classicInfo: PairedBluetoothVehicle = {
+      id: `classic-${label.toLowerCase().replace(/\s+/g, '-')}`,
+      name: label,
+      protocol: 'Bluetooth Classic (OS Paired)',
+      hasCrashTelemetry: false,
+      telemetryNote:
+        'Linked to OS-paired Bluetooth Classic car/bike audio. Monitoring uses live smartphone accelerometer, gyroscope & GPS.',
+    };
+    setPairedDevice(classicInfo);
+    setBtConnected(true);
+    setBtNotice({
+      type: 'ok',
+      text: `Bluetooth Classic link active for "${label}". Automatic accident monitoring is armed.`,
+    });
+  };
+
+  const handleManualDisconnect = () => {
+    try {
+      if (bleDeviceRef.current?.gatt?.connected) {
+        bleDeviceRef.current.gatt.disconnect();
+      }
+    } catch {
+      // ignore
+    }
+    setBtConnected(false);
+    setBtNotice({
+      type: 'info',
+      text: 'Vehicle Bluetooth disconnected cleanly. Accident monitoring paused (no SOS triggered).',
+    });
   };
 
   const handleAddContact = async (e: React.FormEvent) => {
@@ -140,107 +395,90 @@ export const GuardianView: React.FC<GuardianProps> = ({
     }
   };
 
-  const handleToggleVehicleConnection = async () => {
-    if (isVehicleConnected) {
-      setIsVehicleConnected(false);
-      setSensorStatus('Disconnected — Collision auto-SOS is currently disarmed.');
+  const executeRealSosDispatch = async (isSafeTestRun = false) => {
+    alarmRef.current.stop();
+    if (timerRef.current) clearInterval(timerRef.current);
+    setActiveEvent(null);
+
+    const lat = sensor.lat ?? 20.5937;
+    const lng = sensor.lng ?? 78.9629;
+    const vehicleLabel =
+      pairedDevice?.name || selectedGarageVehicle || 'Connected Vehicle';
+    const timestamp = new Date().toLocaleString();
+    const mapsUrl = `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
+
+    // In Safe Testing Mode, preview the full alert WITHOUT contacting real people or emergency services!
+    if (isSafeTestRun) {
+      setTestAlertPreview(
+        `[SAFE TEST MODE — NO REAL ALERT SENT] Vehicle: ${vehicleLabel} | Time: ${timestamp} | GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)} | Map: ${mapsUrl} | Would notify ${contacts.length} registered emergency contact(s) + open official 112 / 108 / 100 dial options.`
+      );
       return;
     }
-    if (!connectedVehicle.trim()) {
-      setSensorStatus('Please select or enter your Car or Bike name first.');
-      return;
-    }
 
-    // Request iOS motion sensor permission if available
-    if (
-      connectionMode === 'phone_mount' &&
-      typeof (DeviceMotionEvent as any) !== 'undefined' &&
-      typeof (DeviceMotionEvent as any).requestPermission === 'function'
-    ) {
-      try {
-        await (DeviceMotionEvent as any).requestPermission();
-      } catch {
-        // continue gracefully
-      }
-    }
-
-    // Attempt Web Bluetooth discovery if user selects Bluetooth / OBD-II mode and browser supports it
-    if (connectionMode === 'bluetooth_obd' && 'bluetooth' in navigator) {
-      try {
-        await (navigator as any).bluetooth.requestDevice({ acceptAllDevices: true });
-      } catch {
-        // User cancelled or no BLE device nearby — fall back to companion mount monitoring
-      }
-    }
-
-    setIsVehicleConnected(true);
-    setSensorStatus(
-      `ARMED & CONNECTED to ${connectedVehicle} (${
-        connectionMode === 'bluetooth_obd' ? 'Bluetooth / OBD-II Companion' : 'Phone Mount Impact Accelerometer'
-      }). Auto-SOS ready on collision.`
-    );
-  };
-
-  const executeRealSosDispatch = async () => {
-    const lat = liveGps?.lat ?? 20.5937;
-    const lng = liveGps?.lng ?? 78.9629;
     const locName = activeRouteLabel
-      ? `Active Route (${activeRouteLabel})`
-      : liveGps
-      ? `Live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`
-      : 'Highway Location';
+      ? `Active Route (${activeRouteLabel}) · ${timestamp}`
+      : `Live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)}) · ${timestamp}`;
 
     try {
       const res = await api.triggerSos({
         latitude: lat,
         longitude: lng,
         location_name: locName,
-        vehicle_model: connectedVehicle || 'My Connected Vehicle',
+        vehicle_model: vehicleLabel,
       });
       setSosDispatched(res);
-      setActiveEvent(null);
-      if (timerRef.current) clearInterval(timerRef.current);
+      setTestAlertPreview(null);
     } catch (err) {
       console.error(err);
     }
   };
 
-  const triggerCollisionCountdown = async (gForce = 4.6) => {
-    const lat = liveGps?.lat ?? 20.5937;
-    const lng = liveGps?.lng ?? 78.9629;
+  const triggerAccidentCountdown = async (
+    gForce = 4.5,
+    tiltDeg = 78,
+    speedKmh = 60,
+    isTest = false
+  ) => {
+    const lat = sensor.lat ?? 20.5937;
+    const lng = sensor.lng ?? 78.9629;
+    setTestAlertPreview(null);
+    alarmRef.current.start();
+
     try {
       const res = await api.simulateImpact({
         latitude: lat,
         longitude: lng,
-        speed_kmh: 65.0,
+        speed_kmh: speedKmh,
         g_force: gForce,
-        tilt_angle_deg: 82.0,
+        tilt_angle_deg: tiltDeg,
       });
-      setActiveEvent(res);
-      setCountdown(15);
+      const eventObj = { ...res, isTestRun: isTest || safeTestMode };
+      setActiveEvent(eventObj);
+      setCountdown(COUNTDOWN_SECONDS);
 
       if (timerRef.current) clearInterval(timerRef.current);
-      timerRef.current = setInterval(() => {
+      timerRef.current = window.setInterval(() => {
         setCountdown((prev) => {
           if (prev <= 1) {
-            clearInterval(timerRef.current);
-            // Auto-dispatch SOS when collision countdown hits 0!
-            executeRealSosDispatch();
+            if (timerRef.current) clearInterval(timerRef.current);
+            executeRealSosDispatch(eventObj.isTestRun);
             return 0;
           }
           return prev - 1;
         });
       }, 1000);
     } catch (err) {
+      alarmRef.current.stop();
       console.error(err);
     }
   };
 
   const handleCancelCountdown = async () => {
+    alarmRef.current.stop();
     if (timerRef.current) clearInterval(timerRef.current);
     if (activeEvent) {
       try {
-        await api.cancelCountdown(activeEvent.event_id, 'User confirmed safe within countdown.');
+        await api.cancelCountdown(activeEvent.event_id, 'User pressed I Am Safe within 15-second countdown.');
       } catch {
         // ignore
       }
@@ -254,13 +492,14 @@ export const GuardianView: React.FC<GuardianProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-sandstone-300 gap-4">
         <div>
           <h1 className="font-display font-extrabold text-3xl sm:text-4xl text-forest-900 tracking-tight">
-            SAFAR GUARDIAN — VEHICLE COLLISION & LIVE SOS
+            SAFAR GUARDIAN — BLUETOOTH AUTOMATIC SOS & SAFETY
           </h1>
           <p className="text-xs text-slate-700 font-sans mt-1">
-            Connect with your car or bike for collision detection, register up to 5 emergency contacts, and dispatch live SOS alerts to family, Ambulance (108), and Police (100 / 112).
+            Pair your Bluetooth car or motorcycle for automatic sensor-based accident detection, 15-second loud alarm countdown, and emergency contact dispatch.
           </p>
         </div>
 
+        {/* Official Authorized Direct Dial Links Only */}
         <div className="flex flex-wrap gap-2 text-xs font-bold">
           <a href="tel:108" className="bg-rose-50 border border-rose-300 text-rose-900 px-3 py-1.5 rounded-xl hover:bg-rose-100">
             Ambulance: 108
@@ -269,46 +508,105 @@ export const GuardianView: React.FC<GuardianProps> = ({
             Police: 100
           </a>
           <a href="tel:112" className="bg-emergency-500 text-white px-3 py-1.5 rounded-xl hover:bg-emergency-600">
-            Emergency: 112
+            India Emergency: 112
           </a>
         </div>
       </div>
 
-      {/* Step 1: Connect With Your Car or Bike */}
+      {/* Bluetooth Vehicle Connect & Automatic SOS Control Panel */}
       <div className="bg-forest-950 text-ivory-100 rounded-2xl p-6 border border-forest-800 adventure-shadow space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-forest-800">
           <div className="flex items-center space-x-3">
-            <div className={`w-11 h-11 rounded-2xl flex items-center justify-center ${isVehicleConnected ? 'bg-emerald-600' : 'bg-forest-800 border border-forest-700'}`}>
-              <Car className="w-6 h-6 text-ivory-50" />
+            <div
+              className={`w-12 h-12 rounded-2xl flex items-center justify-center ${
+                btConnected ? 'bg-emerald-600' : 'bg-forest-800 border border-forest-700'
+              }`}
+            >
+              <Bluetooth className="w-6 h-6 text-ivory-50" />
             </div>
             <div>
               <span className="text-[10px] font-bold uppercase tracking-widest text-terracotta-400">
-                Vehicle Collision Link
+                Bluetooth-Based Automatic SOS
               </span>
               <h2 className="font-display font-extrabold text-2xl text-ivory-50">
-                Connect With Your Car or Bike
+                Bluetooth Vehicle Connect
               </h2>
+              <p className="text-xs text-sandstone-300">
+                {pairedDevice
+                  ? `${pairedDevice.name} · ${pairedDevice.protocol}`
+                  : 'No Bluetooth car or motorcycle connected yet'}
+              </p>
             </div>
           </div>
 
-          <span
-            className={`inline-flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-bold ${
-              isVehicleConnected ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-forest-800 text-sandstone-300 border border-forest-700'
-            }`}
-          >
-            <span className={`w-2 h-2 rounded-full ${isVehicleConnected ? 'bg-emerald-400 animate-ping' : 'bg-sandstone-400'}`} />
-            <span>{isVehicleConnected ? 'ARMED & MONITORING' : 'NOT CONNECTED'}</span>
-          </span>
+          {/* Live Connection & Monitoring Status Pills */}
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+            <span
+              className={`inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-full border ${
+                btConnected
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                  : 'bg-forest-800 text-sandstone-300 border-forest-700'
+              }`}
+            >
+              <span className={`w-2 h-2 rounded-full ${btConnected ? 'bg-emerald-400 animate-ping' : 'bg-sandstone-400'}`} />
+              <span>{btConnected ? 'Bluetooth Connected' : 'Bluetooth Disconnected'}</span>
+            </span>
+
+            <span
+              className={`inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-full border ${
+                monitoringActive
+                  ? 'bg-terracotta-500/20 text-terracotta-300 border-terracotta-500/40'
+                  : 'bg-forest-900 text-sandstone-400 border-forest-700'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" />
+              <span>{monitoringActive ? 'Accident Monitoring Active' : 'Monitoring Standby'}</span>
+            </span>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          <div>
-            <label className="block font-bold text-sandstone-300 mb-1">Select or Enter Your Vehicle</label>
+        {/* Pair / Connect Controls */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
+          {/* BLE Scan & Pair */}
+          <div className="bg-forest-900/90 border border-forest-800 rounded-xl p-4 space-y-3">
+            <div className="font-bold text-ivory-100 flex items-center space-x-1.5">
+              <Bluetooth className="w-4 h-4 text-terracotta-400" />
+              <span>BLE Scan & Pair (Cars / Bikes / OBD)</span>
+            </div>
+            <p className="text-[11px] text-sandstone-300 leading-relaxed">
+              Directly scan and pair with nearby Bluetooth Low Energy (BLE) vehicles or OBD adapters via Web Bluetooth.
+            </p>
+            {btConnected ? (
+              <button
+                type="button"
+                onClick={handleManualDisconnect}
+                className="w-full bg-rose-600 hover:bg-rose-500 text-white font-bold py-2.5 px-3 rounded-xl uppercase tracking-wider"
+              >
+                Disconnect Bluetooth
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleScanAndPairBle}
+                disabled={btScanning}
+                className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 px-3 rounded-xl uppercase tracking-wider disabled:opacity-50"
+              >
+                {btScanning ? 'Scanning Nearby Vehicles...' : 'Scan & Pair BLE Vehicle'}
+              </button>
+            )}
+          </div>
+
+          {/* Bluetooth Classic OS-Paired Vehicle Link */}
+          <div className="bg-forest-900/90 border border-forest-800 rounded-xl p-4 space-y-2.5">
+            <div className="font-bold text-ivory-100 flex items-center space-x-1.5">
+              <Car className="w-4 h-4 text-sandstone-300" />
+              <span>Bluetooth Classic (OS-Paired Vehicle)</span>
+            </div>
             {userVehicles.length > 0 ? (
               <select
-                value={connectedVehicle}
-                onChange={(e) => setConnectedVehicle(e.target.value)}
-                className="w-full bg-forest-900 border border-forest-700 rounded-xl px-3 py-2.5 text-ivory-100 font-semibold"
+                value={selectedGarageVehicle}
+                onChange={(e) => setSelectedGarageVehicle(e.target.value)}
+                className="w-full bg-forest-950 border border-forest-700 rounded-xl px-3 py-2 text-ivory-100 font-semibold"
               >
                 {userVehicles.map((v, i) => {
                   const label = v.nickname || `${v.make} ${v.model}`;
@@ -322,90 +620,162 @@ export const GuardianView: React.FC<GuardianProps> = ({
             ) : (
               <input
                 type="text"
-                value={connectedVehicle}
-                onChange={(e) => setConnectedVehicle(e.target.value)}
-                placeholder="e.g. My Bike or Car Model & Reg No"
-                className="w-full bg-forest-900 border border-forest-700 rounded-xl px-3 py-2.5 text-ivory-100"
+                value={selectedGarageVehicle}
+                onChange={(e) => setSelectedGarageVehicle(e.target.value)}
+                placeholder="Enter Bluetooth Classic car/bike name"
+                className="w-full bg-forest-950 border border-forest-700 rounded-xl px-3 py-2 text-ivory-100"
               />
             )}
-          </div>
-
-          <div>
-            <label className="block font-bold text-sandstone-300 mb-1">Connection Method</label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setConnectionMode('phone_mount')}
-                className={`py-2.5 px-3 rounded-xl font-bold border flex items-center justify-center space-x-1.5 ${
-                  connectionMode === 'phone_mount'
-                    ? 'bg-terracotta-500 text-white border-terracotta-500'
-                    : 'bg-forest-900 text-sandstone-300 border-forest-700'
-                }`}
-              >
-                <Radio className="w-3.5 h-3.5" />
-                <span>Crash Sensor</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setConnectionMode('bluetooth_obd')}
-                className={`py-2.5 px-3 rounded-xl font-bold border flex items-center justify-center space-x-1.5 ${
-                  connectionMode === 'bluetooth_obd'
-                    ? 'bg-terracotta-500 text-white border-terracotta-500'
-                    : 'bg-forest-900 text-sandstone-300 border-forest-700'
-                }`}
-              >
-                <Bluetooth className="w-3.5 h-3.5" />
-                <span>Bluetooth/OBD</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="flex items-end gap-2">
             <button
               type="button"
-              onClick={handleToggleVehicleConnection}
-              className={`flex-1 font-bold py-2.5 px-4 rounded-xl uppercase tracking-wider transition-all ${
-                isVehicleConnected
-                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-              }`}
+              onClick={handleConnectClassicVehicle}
+              className="w-full bg-forest-800 hover:bg-forest-700 text-ivory-100 border border-forest-600 font-bold py-2 px-3 rounded-xl uppercase tracking-wider"
             >
-              {isVehicleConnected ? 'Disconnect Vehicle' : 'Connect & Arm Sensor'}
+              Connect Bluetooth Classic Vehicle
             </button>
+          </div>
+
+          {/* Automatic SOS Settings Toggles */}
+          <div className="bg-forest-900/90 border border-forest-800 rounded-xl p-4 space-y-3">
+            <div className="font-bold text-ivory-100 flex items-center space-x-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span>Automatic SOS Controls</span>
+            </div>
+
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-sandstone-200 font-semibold">Enable Automatic SOS</span>
+              <input
+                type="checkbox"
+                checked={autoSosEnabled}
+                onChange={(e) => setAutoSosEnabled(e.target.checked)}
+                className="w-4 h-4 rounded text-terracotta-500 focus:ring-terracotta-500"
+              />
+            </label>
+
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-sandstone-200 font-semibold flex items-center space-x-1">
+                <RefreshCw className="w-3 h-3 text-sandstone-400" />
+                <span>Auto-Reconnect Bluetooth</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={autoReconnect}
+                onChange={(e) => setAutoReconnect(e.target.checked)}
+                className="w-4 h-4 rounded text-terracotta-500 focus:ring-terracotta-500"
+              />
+            </label>
+
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-amber-300 font-semibold">Safe SOS Testing Mode</span>
+              <input
+                type="checkbox"
+                checked={safeTestMode}
+                onChange={(e) => setSafeTestMode(e.target.checked)}
+                className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500"
+              />
+            </label>
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-forest-800 text-xs">
-          <div className="flex items-center space-x-2 text-sandstone-300">
-            <MapPin className="w-4 h-4 text-terracotta-400 shrink-0" />
-            <span>{sensorStatus}</span>
+        {/* Live Sensor Telemetry Bar (Real Accelerometer + Gyroscope + GPS + Wake Lock) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px] bg-forest-900/60 border border-forest-800 rounded-xl p-3.5">
+          <div>
+            <span className="text-sandstone-400 block">Accelerometer</span>
+            <strong className="text-ivory-50 font-mono text-sm">{sensor.gForce.toFixed(2)} g</strong>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div>
+            <span className="text-sandstone-400 block">Gyroscope / Tilt</span>
+            <strong className="text-ivory-50 font-mono text-sm">
+              {sensor.tiltDeg}° · {sensor.rotationRateDps}°/s
+            </strong>
+          </div>
+          <div>
+            <span className="text-sandstone-400 block">Live GPS Speed</span>
+            <strong className="text-ivory-50 font-mono text-sm">
+              {sensor.speedKmh !== null ? `${sensor.speedKmh} km/h` : sensor.lat ? 'GPS Locked' : 'Waiting GPS'}
+            </strong>
+          </div>
+          <div>
+            <span className="text-sandstone-400 block">Background / Screen Lock</span>
+            <strong className="text-emerald-300 font-mono text-xs">
+              {wakeLockActive ? 'Wake Lock Active' : 'OS Managed'}
+            </strong>
+          </div>
+        </div>
+
+        {/* Bluetooth & Sensor Status Notifications (Disconnect NEVER triggers SOS) */}
+        {btNotice && (
+          <div
+            className={`p-3 rounded-xl border text-xs font-semibold flex items-start space-x-2 ${
+              btNotice.type === 'ok'
+                ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                : btNotice.type === 'warn'
+                ? 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+                : 'bg-forest-900 border-forest-700 text-sandstone-200'
+            }`}
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{btNotice.text}</span>
+          </div>
+        )}
+
+        {sensorAvailabilityNote && (
+          <div className="p-3 rounded-xl border bg-amber-950/50 border-amber-500/40 text-amber-200 text-xs flex items-center space-x-2">
+            <MapPin className="w-4 h-4 shrink-0" />
+            <span>{sensorAvailabilityNote}</span>
+          </div>
+        )}
+
+        {/* Safe Test & Manual SOS Action Row */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-forest-800 text-xs">
+          <span className="text-[11px] text-sandstone-400">
+            Keep SAFAR open in your mount for uninterrupted background sensor monitoring within mobile OS limits. Bluetooth disconnect will never falsely trigger SOS.
+          </span>
+          <div className="flex flex-wrap gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => triggerCollisionCountdown(4.6)}
-              className="bg-forest-800 hover:bg-forest-700 text-amber-300 border border-amber-500/40 font-bold px-3.5 py-2 rounded-xl uppercase tracking-wider text-[11px]"
+              onClick={() => triggerAccidentCountdown(4.6, 80, 62, true)}
+              className="bg-forest-800 hover:bg-forest-700 text-amber-300 border border-amber-500/40 font-bold px-3.5 py-2 rounded-xl uppercase tracking-wider text-[11px] flex items-center space-x-1.5"
             >
-              Test Collision Countdown
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>Safe Test Alarm (15s)</span>
             </button>
             <button
               type="button"
-              onClick={executeRealSosDispatch}
+              onClick={() => executeRealSosDispatch(safeTestMode)}
               className="bg-emergency-500 hover:bg-emergency-600 text-white font-extrabold px-4 py-2 rounded-xl uppercase tracking-wider text-[11px] shadow"
             >
-              Trigger SOS Now
+              {safeTestMode ? 'Run Safe SOS Test' : 'Trigger Manual SOS'}
             </button>
           </div>
         </div>
       </div>
 
-      {/* Live Dispatched SOS Action Center (SMS + WhatsApp + Ambulance 108 + Police 100 + 112) */}
+      {/* Safe Test Mode Preview Banner */}
+      {testAlertPreview && (
+        <div className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-5 text-xs text-amber-950 space-y-2">
+          <div className="flex items-center justify-between font-bold text-sm">
+            <span className="flex items-center space-x-2">
+              <CheckCircle2 className="w-5 h-5 text-amber-600" />
+              <span>Safe SOS Test Completed — Zero Real Messages Sent</span>
+            </span>
+            <button onClick={() => setTestAlertPreview(null)} className="text-amber-700 hover:underline text-xs">
+              Dismiss
+            </button>
+          </div>
+          <p className="font-mono bg-white p-3 rounded-xl border border-amber-200 leading-relaxed">
+            {testAlertPreview}
+          </p>
+        </div>
+      )}
+
+      {/* Live Dispatched SOS Action Center */}
       {sosDispatched && (
         <div className="bg-rose-50 border-2 border-emergency-500 rounded-2xl p-6 space-y-4 adventure-shadow">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center space-x-2 text-rose-900 font-extrabold text-lg">
               <ShieldAlert className="w-6 h-6 text-emergency-600" />
-              <span>SOS ALERT ACTIVE — DISPATCH TO CONTACTS, AMBULANCE & POLICE</span>
+              <span>SOS ALERT TRIGGERED — CONTACTS & OFFICIAL EMERGENCY DIALERS</span>
             </div>
             <span className="text-xs font-mono font-bold bg-white px-2.5 py-1 rounded border border-rose-300 text-rose-800">
               Event #{sosDispatched.event_id}
@@ -416,7 +786,6 @@ export const GuardianView: React.FC<GuardianProps> = ({
             {sosDispatched.sos_message}
           </p>
 
-          {/* Direct 1-Tap Live Emergency Actions */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <a
               href={sosDispatched.sms_uri}
@@ -444,14 +813,13 @@ export const GuardianView: React.FC<GuardianProps> = ({
               className="bg-terracotta-600 hover:bg-terracotta-700 text-white font-extrabold py-3 px-4 rounded-xl flex items-center justify-center space-x-2 shadow"
             >
               <Phone className="w-4 h-4" />
-              <span>Call Unified 112</span>
+              <span>Call Official 112</span>
             </a>
           </div>
 
-          {/* 1-Tap WhatsApp SOS Links for Every Saved Contact */}
           {sosDispatched.whatsapp_links && sosDispatched.whatsapp_links.length > 0 && (
             <div className="space-y-2 pt-2 border-t border-rose-200">
-              <p className="text-xs font-bold text-rose-900">Send Live Location SOS via WhatsApp:</p>
+              <p className="text-xs font-bold text-rose-900">Send Live GPS SOS via WhatsApp:</p>
               <div className="flex flex-wrap gap-2">
                 {sosDispatched.whatsapp_links.map((wa: any, idx: number) => (
                   <a
@@ -469,7 +837,6 @@ export const GuardianView: React.FC<GuardianProps> = ({
             </div>
           )}
 
-          {/* Server Dispatch Log */}
           <div className="text-xs text-rose-900 pt-2 border-t border-rose-200">
             <span className="font-bold block mb-1">Dispatch Status Log:</span>
             <ul className="space-y-1">
@@ -486,22 +853,29 @@ export const GuardianView: React.FC<GuardianProps> = ({
         </div>
       )}
 
-      {/* Active Collision Countdown Modal */}
+      {/* 15-Second Loud Emergency Alarm & Cancellation Modal */}
       {activeEvent && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
           <div className="bg-forest-950 border-2 border-emergency-500 rounded-2xl max-w-md w-full p-6 text-white space-y-5 shadow-2xl">
-            <div className="flex items-center space-x-2 text-emergency-500 font-bold uppercase tracking-wider text-xs">
-              <ShieldAlert className="w-5 h-5" />
-              <span>Vehicle Collision Detected ({connectedVehicle || 'Vehicle'})</span>
+            <div className="flex items-center justify-between text-emergency-400 font-bold uppercase tracking-wider text-xs">
+              <span className="flex items-center space-x-2">
+                <Volume2 className="w-5 h-5 animate-bounce" />
+                <span>
+                  {activeEvent.isTestRun ? 'Safe Test Alarm Active' : 'Potential Accident Detected'}
+                </span>
+              </span>
+              <span className="text-[10px] bg-emergency-500/20 px-2 py-0.5 rounded">ALARM SOUNDING</span>
             </div>
 
             <div className="text-center py-3">
               <div className="text-6xl font-black font-display text-emergency-500">{countdown}s</div>
               <p className="text-xs text-sandstone-300 mt-2">
-                Impact Force: {activeEvent.g_force}g · Tilt: {activeEvent.tilt_angle_deg}°
+                Vehicle: {pairedDevice?.name || selectedGarageVehicle || 'Connected Vehicle'} · Impact: {activeEvent.g_force}g
               </p>
               <p className="text-xs text-rose-300 mt-1">
-                SOS will auto-dispatch to your {contacts.length} emergency contact(s), Ambulance (108), and Police (100/112) when timer reaches 0.
+                {activeEvent.isTestRun
+                  ? 'Safe Test Mode: will preview alert at 0s without messaging real contacts.'
+                  : `Auto-SOS will alert your ${contacts.length} emergency contact(s) with live GPS at 0s.`}
               </p>
             </div>
 
@@ -510,13 +884,13 @@ export const GuardianView: React.FC<GuardianProps> = ({
                 onClick={handleCancelCountdown}
                 className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold py-3.5 rounded-xl text-xs uppercase tracking-wider shadow"
               >
-                I AM SAFE — CANCEL SOS
+                I Am Safe (Cancel Alarm & SOS)
               </button>
               <button
-                onClick={executeRealSosDispatch}
+                onClick={() => executeRealSosDispatch(activeEvent.isTestRun)}
                 className="w-full bg-emergency-600 hover:bg-emergency-500 text-white font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider"
               >
-                SEND SOS IMMEDIATELY NOW
+                {activeEvent.isTestRun ? 'Finish Safe Test Now' : 'Send SOS Immediately'}
               </button>
             </div>
           </div>
@@ -531,7 +905,7 @@ export const GuardianView: React.FC<GuardianProps> = ({
               My Emergency Contacts ({contacts.length} / {MAX_CONTACTS})
             </h3>
             <p className="text-xs text-slate-600">
-              Add up to {MAX_CONTACTS} trusted family members or friends who will receive your SOS message & live GPS link during a collision.
+              Add up to {MAX_CONTACTS} trusted contacts who receive your name, vehicle details, accident time, GPS location & Google Maps link if SOS triggers.
             </p>
           </div>
           <span className="text-xs font-bold px-3 py-1 rounded-full bg-ivory-100 border border-sandstone-300 text-forest-900">
@@ -539,7 +913,6 @@ export const GuardianView: React.FC<GuardianProps> = ({
           </span>
         </div>
 
-        {/* Add Contact Form */}
         {contacts.length < MAX_CONTACTS ? (
           <form onSubmit={handleAddContact} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs bg-ivory-50 p-4 rounded-2xl border border-sandstone-200">
             <input
@@ -594,12 +967,11 @@ export const GuardianView: React.FC<GuardianProps> = ({
           </div>
         )}
 
-        {/* Saved Contacts List */}
         {loadingContacts ? (
           <p className="text-xs text-slate-500">Loading your private emergency contacts...</p>
         ) : contacts.length === 0 ? (
           <div className="text-center py-8 bg-ivory-50 rounded-2xl border border-dashed border-sandstone-300 text-xs text-slate-600">
-            No emergency contacts added yet. Add up to {MAX_CONTACTS} trusted people above so Safar Guardian can alert them instantly if a collision happens.
+            No emergency contacts added yet. Add up to {MAX_CONTACTS} trusted people above so Safar Guardian can alert them automatically if an accident happens.
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
