@@ -212,14 +212,18 @@ async def websocket_ride_chat(websocket: WebSocket, ride_id: int):
         ws_manager.disconnect(ride_id, websocket)
 
 
-# Optional single-service production frontend serving (Docker / Vercel fallback)
+# Single-service production frontend serving (Vercel + Docker unified deployment)
+APP_STATIC = Path(__file__).resolve().parent / "static"
 REPO_ROOT = Path(__file__).resolve().parents[3]
-FRONTEND_DIST = (
-    REPO_ROOT / "public"
-    if (REPO_ROOT / "public" / "index.html").is_file()
-    else REPO_ROOT / "apps" / "web" / "dist"
+FRONTEND_DIST = next(
+    (
+        d
+        for d in (APP_STATIC, REPO_ROOT / "public", REPO_ROOT / "apps" / "web" / "dist")
+        if (d / "index.html").is_file()
+    ),
+    None,
 )
-if (settings.SERVE_FRONTEND or (REPO_ROOT / "public" / "index.html").is_file()) and FRONTEND_DIST.exists():
+if FRONTEND_DIST is not None and (settings.SERVE_FRONTEND or (APP_STATIC / "index.html").is_file() or (REPO_ROOT / "public" / "index.html").is_file()):
     assets_dir = FRONTEND_DIST / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
