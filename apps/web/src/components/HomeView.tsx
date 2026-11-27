@@ -8,11 +8,13 @@ import { i18n } from '../lib/i18n';
 import { AddCustomVehicleModal } from './AddCustomVehicleModal';
 
 interface HomeProps {
-  onPlanTrip: (origin: string, dest: string, vehicle: string) => void;
+  onPlanTrip: (origin: string, dest: string, vehicle: string, mileage?: number) => void;
   onExploreMood: (mood: string) => void;
   onOpenDoctor: () => void;
   onOpenGuardian: () => void;
   onOpenSurpriseMe: () => void;
+  userVehicles?: any[];
+  onVehicleAdded?: (vehicle: any) => void;
   lang: Language;
 }
 
@@ -22,25 +24,47 @@ export const HomeView: React.FC<HomeProps> = ({
   onOpenDoctor,
   onOpenGuardian,
   onOpenSurpriseMe,
+  userVehicles = [],
+  onVehicleAdded,
   lang
 }) => {
   const t = i18n[lang];
-  const [origin, setOrigin] = useState('Amravati');
-  const [dest, setDest] = useState('Chikhaldara');
-  const [vehicle, setVehicle] = useState('Royal Enfield Himalayan 450');
+  const [origin, setOrigin] = useState('');
+  const [dest, setDest] = useState('');
+  const [vehicle, setVehicle] = useState(
+    userVehicles.length > 0 ? (userVehicles[0].nickname || `${userVehicles[0].make} ${userVehicles[0].model}`) : 'Royal Enfield Himalayan 450'
+  );
   const [showAddVehicleModal, setShowAddVehicleModal] = useState(false);
-  const [customVehicles, setCustomVehicles] = useState<any[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const moods = [
     { name: 'Monsoon adventures', icon: CloudRain, tag: 'Ghat Waterfalls' },
-    { name: 'Into the wild', icon: Mountain, tag: 'Melghat & Satpura' },
-    { name: 'Chasing coastlines', icon: Sun, tag: 'Sagari Mahamarg' },
-    { name: 'Roads through history', icon: Compass, tag: 'Gawilghur Forts' }
+    { name: 'Into the wild', icon: Mountain, tag: 'Forest & Wildlife' },
+    { name: 'Chasing coastlines', icon: Sun, tag: 'Coastal Highways' },
+    { name: 'Roads through history', icon: Compass, tag: 'Heritage & Forts' }
   ];
+
+  const resolveMileage = (selectedName: string): number => {
+    const match = userVehicles.find(
+      (v) => v.nickname === selectedName || `${v.make} ${v.model}` === selectedName || v.model === selectedName
+    );
+    if (match?.mileage_kmpl) return Number(match.mileage_kmpl);
+    if (selectedName.includes('Classic')) return 32.0;
+    if (selectedName.includes('KTM')) return 23.5;
+    if (selectedName.includes('Swift')) return 18.0;
+    if (selectedName.includes('Nexon EV')) return 7.8;
+    if (selectedName.includes('Scorpio')) return 12.2;
+    return 26.5;
+  };
 
   const handleStartPlan = (e: React.FormEvent) => {
     e.preventDefault();
-    onPlanTrip(origin, dest, vehicle);
+    if (!origin.trim() || !dest.trim()) {
+      setFormError('Please enter both your starting location and destination.');
+      return;
+    }
+    setFormError(null);
+    onPlanTrip(origin.trim(), dest.trim(), vehicle, resolveMileage(vehicle));
   };
 
   return (
@@ -133,9 +157,10 @@ export const HomeView: React.FC<HomeProps> = ({
                 <MapPin className="w-4 h-4 absolute left-3 top-3 text-terracotta-500" />
                 <input
                   type="text"
+                  required
                   value={origin}
                   onChange={(e) => setOrigin(e.target.value)}
-                  placeholder="e.g. Amravati, Pune, Mumbai"
+                  placeholder="Enter starting city or address"
                   className="w-full bg-white border border-sandstone-400/60 rounded-xl pl-9 pr-3 py-2 text-sm text-forest-900 focus:outline-none focus:ring-2 focus:ring-terracotta-500 font-medium"
                 />
               </div>
@@ -149,9 +174,10 @@ export const HomeView: React.FC<HomeProps> = ({
                 <MapPin className="w-4 h-4 absolute left-3 top-3 text-forest-800" />
                 <input
                   type="text"
+                  required
                   value={dest}
                   onChange={(e) => setDest(e.target.value)}
-                  placeholder="e.g. Chikhaldara, Lonavala, Goa"
+                  placeholder="Enter destination city or place"
                   className="w-full bg-white border border-sandstone-400/60 rounded-xl pl-9 pr-3 py-2 text-sm text-forest-900 focus:outline-none focus:ring-2 focus:ring-terracotta-500 font-medium"
                 />
               </div>
@@ -178,17 +204,26 @@ export const HomeView: React.FC<HomeProps> = ({
                   onChange={(e) => setVehicle(e.target.value)}
                   className="w-full bg-white border border-sandstone-400/60 rounded-xl pl-9 pr-3 py-2 text-sm text-forest-900 focus:outline-none focus:ring-2 focus:ring-terracotta-500 font-medium"
                 >
-                  {customVehicles.map((cv, idx) => (
-                    <option key={`home-cv-${idx}`} value={cv.nickname}>
-                      ★ {cv.nickname} ({cv.mileage_kmpl} kmpl)
-                    </option>
-                  ))}
-                  <option value="Royal Enfield Himalayan 450">Himalayan 450 (26.5 kmpl)</option>
-                  <option value="Royal Enfield Classic 350">Classic 350 (32.0 kmpl)</option>
-                  <option value="KTM 390 Adventure">KTM 390 Adventure (23.5 kmpl)</option>
-                  <option value="Maruti Suzuki Swift">Swift Petrol (18.0 kmpl)</option>
-                  <option value="Tata Nexon EV">Nexon EV Long Range (7.8 km/kWh)</option>
-                  <option value="Mahindra Scorpio-N">Mahindra Scorpio-N (12.2 kmpl)</option>
+                  {userVehicles.length > 0 && (
+                    <optgroup label="★ My Personal Garage">
+                      {userVehicles.map((cv, idx) => {
+                        const label = cv.nickname || `${cv.make} ${cv.model}`;
+                        return (
+                          <option key={`home-uv-${cv.id || idx}`} value={label}>
+                            ★ {label} ({cv.mileage_kmpl} {cv.fuel_type === 'Electric' ? 'km/kWh' : 'kmpl'})
+                          </option>
+                        );
+                      })}
+                    </optgroup>
+                  )}
+                  <optgroup label="Popular Indian Vehicles">
+                    <option value="Royal Enfield Himalayan 450">Himalayan 450 (26.5 kmpl)</option>
+                    <option value="Royal Enfield Classic 350">Classic 350 (32.0 kmpl)</option>
+                    <option value="KTM 390 Adventure">KTM 390 Adventure (23.5 kmpl)</option>
+                    <option value="Maruti Suzuki Swift">Swift Petrol (18.0 kmpl)</option>
+                    <option value="Tata Nexon EV">Nexon EV Long Range (7.8 km/kWh)</option>
+                    <option value="Mahindra Scorpio-N">Mahindra Scorpio-N (12.2 kmpl)</option>
+                  </optgroup>
                 </select>
               </div>
             </div>
@@ -203,6 +238,9 @@ export const HomeView: React.FC<HomeProps> = ({
               </button>
             </div>
           </form>
+          {formError && (
+            <p className="text-xs font-bold text-rose-700 mt-3">{formError}</p>
+          )}
         </div>
       </section>
 
@@ -211,8 +249,9 @@ export const HomeView: React.FC<HomeProps> = ({
         isOpen={showAddVehicleModal}
         onClose={() => setShowAddVehicleModal(false)}
         onVehicleAdded={(newV) => {
-          setCustomVehicles(prev => [newV, ...prev]);
-          setVehicle(newV.nickname);
+          const label = newV.nickname || `${newV.make} ${newV.model}`;
+          setVehicle(label);
+          if (onVehicleAdded) onVehicleAdded(newV);
         }}
       />
 

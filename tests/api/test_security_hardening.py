@@ -221,3 +221,93 @@ def test_forgot_password_reset_profile_and_account_deletion_flow():
     # 10. Deleted user can no longer access /auth/me
     after_del = client.get("/api/v1/auth/me", headers=headers)
     assert after_del.status_code == 401
+
+
+def test_real_doctor_solutions_photo_upload_route_places_and_5_contact_sos():
+    """Verify upgraded Doctor solutions, real photo upload, dynamic route places, and 5-contact SOS limit."""
+    rate_limiter.reset()
+
+    # 1. Offline Vehicle Doctor gives distinct solutions per problem (no chain-slipped fallback!)
+    bat = client.post("/api/v1/doctor/diagnose", json={"query": "my car battery is dead clicking sound", "vehicle_category": "Car"})
+    assert bat.status_code == 200
+    assert bat.json()["analysis"]["matched_slug"] == "battery-dead-jumpstart"
+    assert len(bat.json()["guide"]["guide_steps"]) >= 4
+
+    clutch = client.post("/api/v1/doctor/diagnose", json={"query": "my clutch cable snapped", "vehicle_category": "Motorcycle"})
+    assert clutch.status_code == 200
+    assert clutch.json()["analysis"]["matched_slug"] == "clutch-slipping-cable"
+
+    custom = client.post("/api/v1/doctor/diagnose", json={"query": "strange rattling near rear rack", "vehicle_category": "Motorcycle"})
+    assert custom.status_code == 200
+    assert custom.json()["analysis"]["matched_slug"] == "custom-symptom-triage"
+    assert "strange rattling" in custom.json()["guide"]["title"].lower()
+
+    # 2. Real multipart photo upload returns analysis + full repair guide
+    fake_jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+    up = client.post(
+        "/api/v1/doctor/analyze-photo-upload",
+        files={"file": ("oil_leak_engine.jpg", fake_jpg, "image/jpeg")},
+        data={"vehicle_category": "Car", "problem_note": "oil leaking underneath engine"},
+    )
+    assert up.status_code == 200
+    up_data = up.json()
+    assert up_data["analysis"]["matched_slug"] == "oil-leak-low-oil"
+    assert len(up_data["guide"]["guide_steps"]) >= 3
+
+    # 3. Dynamic Highway Assist route places for Pune -> Goa (NOT Amravati/Chikhaldara!)
+    rp = client.get("/api/v1/facilities/route-places?origin=Pune&destination=Goa&category=stay")
+    assert rp.status_code == 200
+    rp_data = rp.json()
+    assert "Pune" in rp_data["corridor_label"] and "Goa" in rp_data["corridor_label"]
+    assert len(rp_data["places"]) >= 2
+    assert all("google_maps_reviews_url" in p for p in rp_data["places"])
+    assert any(p.get("price_per_night_inr") for p in rp_data["places"])
+
+    # 4. Strict 5 Emergency Contact limit + Real SOS payload with Ambulance (108), Police (100) & SMS/WhatsApp
+    email = f"sos_{uuid.uuid4().hex[:8]}@example.com"
+    reg = client.post("/api/v1/auth/register", json={
+        "email": email,
+        "password": "SosTestPassword1!",
+        "full_name": "SOS Tester",
+        "home_city": "Pune",
+    })
+    assert reg.status_code == 201
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    created_ids = []
+    for i in range(1, 6):
+        c_res = client.post("/api/v1/guardian/contacts", headers=headers, json={
+            "name": f"Guardian {i}",
+            "relationship": "Family",
+            "phone": f"+91 980000000{i}",
+            "email": f"g{i}@example.com",
+        })
+        assert c_res.status_code == 200
+        created_ids.append(c_res.json()["id"])
+
+    # 6th contact MUST be rejected cleanly with 400
+    sixth = client.post("/api/v1/guardian/contacts", headers=headers, json={
+        "name": "Guardian 6",
+        "relationship": "Friend",
+        "phone": "+91 9800000006",
+    })
+    assert sixth.status_code == 400
+
+    # Trigger SOS returns SMS URI, 5 WhatsApp links, Ambulance 108 & Police 100
+    sos = client.post("/api/v1/guardian/trigger-sos", headers=headers, json={
+        "latitude": 18.5204,
+        "longitude": 73.8567,
+        "location_name": "Mumbai-Pune Expressway",
+        "vehicle_model": "Hero Xpulse 200",
+    })
+    assert sos.status_code == 200
+    sos_data = sos.json()
+    assert sos_data["contacts_alerted_count"] == 5
+    assert len(sos_data["whatsapp_links"]) == 5
+    assert sos_data["ambulance_tel"] == "tel:108"
+    assert sos_data["police_tel"] == "tel:100"
+    assert "sms:" in sos_data["sms_uri"]
+
+    # Clean up test user
+    del_u = client.request("DELETE", "/api/v1/auth/me", headers=headers, json={"password": "SosTestPassword1!"})
+    assert del_u.status_code == 200

@@ -188,15 +188,6 @@ export const Navigation: React.FC<NavProps> = ({
               <span>Admin</span>
             </button>
           )}
-
-          {/* Prominent Emergency Action - Red only */}
-          <button
-            onClick={onEmergencyClick}
-            className="flex items-center space-x-1.5 bg-emergency-500 hover:bg-emergency-600 text-white px-3.5 py-2 rounded-lg text-xs font-bold tracking-wider uppercase shadow-md hover:shadow-lg transition-all animate-pulse"
-          >
-            <ShieldAlert className="w-4 h-4" />
-            <span>{t.sos_action}</span>
-          </button>
         </div>
       </div>
 

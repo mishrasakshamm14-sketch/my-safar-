@@ -13,17 +13,17 @@ export const AddCustomVehicleModal: React.FC<AddCustomVehicleModalProps> = ({
   onClose,
   onVehicleAdded
 }) => {
-  const [make, setMake] = useState('Royal Enfield');
-  const [model, setModel] = useState('Scram 411');
+  const [make, setMake] = useState('');
+  const [model, setModel] = useState('');
   const [category, setCategory] = useState('Motorcycle');
   const [fuelType, setFuelType] = useState('Petrol');
-  const [mileage, setMileage] = useState(28.5);
-  const [tankCapacity, setTankCapacity] = useState(15.0);
-  const [regNo, setRegNo] = useState('MH-27-BZ-7700');
-  const [year, setYear] = useState(2023);
-  const [odometer, setOdometer] = useState(9400);
-  const [nickname, setNickname] = useState('Highway Scrambler');
-  const [notes, setNotes] = useState('Equipped with luggage panniers and dual-sport all-terrain tyres.');
+  const [mileage, setMileage] = useState(30);
+  const [tankCapacity, setTankCapacity] = useState(14);
+  const [regNo, setRegNo] = useState('');
+  const [year, setYear] = useState(2024);
+  const [odometer, setOdometer] = useState(0);
+  const [nickname, setNickname] = useState('');
+  const [notes, setNotes] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 

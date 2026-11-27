@@ -52,7 +52,7 @@ export const ExploreView: React.FC<ExploreProps> = ({ onSelectDestination, lang 
   const handleSurpriseMe = async () => {
     setLoadingSurprise(true);
     try {
-      const res = await api.getSurpriseMe(4500, 'Amravati');
+      const res = await api.getSurpriseMe(5000, 'Your Location');
       setSurpriseModal(res);
     } catch (err) {
       console.error(err);

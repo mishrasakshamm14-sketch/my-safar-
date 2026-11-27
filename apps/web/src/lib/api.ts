@@ -118,6 +118,10 @@ export const api = {
   // Facilities & Highway Corridor
   getCorridorFacilities: (category?: string) =>
     fetchFromApi<any[]>(`/facilities/corridor${category ? `?category=${encodeURIComponent(category)}` : ''}`),
+  getRoutePlaces: (origin: string, destination: string, category = 'all') =>
+    fetchFromApi<any>(
+      `/facilities/route-places?origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&category=${encodeURIComponent(category)}`
+    ),
 
   // Destinations & Explore
   getDestinations: (params?: { mood?: string; q?: string; budgetMax?: number }) => {
@@ -146,6 +150,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ filename, vehicle_category }),
     }),
+  uploadBreakdownPhoto: async (file: File, vehicle_category = 'Motorcycle', problem_note = '') => {
+    const token = localStorage.getItem('safar_token');
+    const form = new FormData();
+    form.append('file', file);
+    form.append('vehicle_category', vehicle_category);
+    form.append('problem_note', problem_note);
+    const res = await fetch(`${API_BASE}/doctor/analyze-photo-upload`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: form,
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`Upload failed (${res.status}): ${text}`);
+    }
+    return res.json();
+  },
 
   // Guardian Emergency SOS & Safety
   simulateImpact: (data: any) =>
@@ -164,6 +185,15 @@ export const api = {
       body: JSON.stringify(data),
     }),
   getEmergencyContacts: () => fetchFromApi<any[]>('/guardian/contacts'),
+  addEmergencyContact: (data: { name: string; relationship: string; phone: string; email?: string }) =>
+    fetchFromApi<any>('/guardian/contacts', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  deleteEmergencyContact: (contactId: number) =>
+    fetchFromApi<any>(`/guardian/contacts/${contactId}`, {
+      method: 'DELETE',
+    }),
   shareLiveLocation: (data: any) =>
     fetchFromApi<any>('/guardian/share-live-location', {
       method: 'POST',

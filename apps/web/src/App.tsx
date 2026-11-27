@@ -28,15 +28,34 @@ export const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<any | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
 
-  // Pre-fill states for inter-module navigation
-  const [planOrigin, setPlanOrigin] = useState<string>('Amravati');
-  const [planDest, setPlanDest] = useState<string>('Chikhaldara');
-  const [planVehicle, setPlanVehicle] = useState<string>('Royal Enfield Himalayan 450');
+  // User-driven active route state (starts EMPTY after login — zero hardcoded examples)
+  const [planOrigin, setPlanOrigin] = useState<string>('');
+  const [planDest, setPlanDest] = useState<string>('');
+  const [planVehicle, setPlanVehicle] = useState<string>('');
+  const [planMileage, setPlanMileage] = useState<number>(25);
+
+  // Shared user garage vehicles synced across Home, Plan, Garage, and Guardian
+  const [userVehicles, setUserVehicles] = useState<any[]>([]);
+
+  const loadUserVehicles = useCallback(async () => {
+    try {
+      const list = await api.getGarage();
+      if (Array.isArray(list)) {
+        setUserVehicles(list);
+      }
+    } catch {
+      setUserVehicles([]);
+    }
+  }, []);
 
   const handleLogout = useCallback(() => {
     localStorage.removeItem('safar_token');
     localStorage.removeItem('safar_user');
     setCurrentUser(null);
+    setUserVehicles([]);
+    setPlanOrigin('');
+    setPlanDest('');
+    setPlanVehicle('');
     setIsAccountModalOpen(false);
     setCurrentTab('home');
   }, []);
@@ -54,6 +73,7 @@ export const App: React.FC = () => {
       try {
         const verifiedUser = await api.getMe();
         setCurrentUser(verifiedUser);
+        await loadUserVehicles();
       } catch {
         localStorage.removeItem('safar_token');
         localStorage.removeItem('safar_user');
@@ -64,35 +84,43 @@ export const App: React.FC = () => {
     };
 
     verifySession();
-  }, [handleLogout]);
+  }, [handleLogout, loadUserVehicles]);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
-
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
 
-  const handlePlanTrip = (origin: string, dest: string, vehicle: string) => {
-    setPlanOrigin(origin);
-    setPlanDest(dest);
+  const handleVehicleAdded = (newVehicle: any) => {
+    setUserVehicles((prev) => [newVehicle, ...prev]);
+    const label = newVehicle.nickname || `${newVehicle.make} ${newVehicle.model}`;
+    setPlanVehicle(label);
+    if (newVehicle.mileage_kmpl) {
+      setPlanMileage(Number(newVehicle.mileage_kmpl));
+    }
+    // Also refresh from server for canonical IDs
+    loadUserVehicles();
+  };
+
+  const handlePlanTrip = (origin: string, dest: string, vehicle: string, mileage?: number) => {
+    setPlanOrigin(origin.trim());
+    setPlanDest(dest.trim());
     setPlanVehicle(vehicle);
+    if (mileage) setPlanMileage(mileage);
     setCurrentTab('plan');
   };
 
   const handleSelectDestination = (dest: Destination) => {
-    setPlanOrigin('Amravati');
-    setPlanDest(dest.name.split(' ')[0]);
+    setPlanDest(dest.name);
     setCurrentTab('plan');
   };
 
-  // Show clean branded loader while verifying session token
   if (authChecking) {
     return (
       <div className="min-h-screen bg-forest-950 text-ivory-100 flex flex-col items-center justify-center p-6 space-y-4">
@@ -109,12 +137,14 @@ export const App: React.FC = () => {
     );
   }
 
-  // FIRST-LAND LOGIN GATE: Users must sign in or create an account before accessing features
   if (!currentUser) {
     return (
       <AuthLandingPage
-        onAuthenticated={(verifiedUser) => {
+        onAuthenticated={async (verifiedUser) => {
           setCurrentUser(verifiedUser);
+          setPlanOrigin('');
+          setPlanDest('');
+          await loadUserVehicles();
           setCurrentTab('home');
         }}
       />
@@ -126,7 +156,6 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-ivory-100 flex flex-col font-sans selection:bg-terracotta-500 selection:text-white">
-      {/* Global Navigation Header */}
       <Navigation
         currentTab={currentTab}
         setCurrentTab={setCurrentTab}
@@ -145,7 +174,6 @@ export const App: React.FC = () => {
         isAdmin={isAdmin}
       />
 
-      {/* Main Content Area */}
       <main className="flex-1">
         {currentTab === 'home' && (
           <HomeView
@@ -154,6 +182,8 @@ export const App: React.FC = () => {
             onOpenDoctor={() => setCurrentTab('doctor')}
             onOpenGuardian={() => setCurrentTab('guardian')}
             onOpenSurpriseMe={() => setCurrentTab('explore')}
+            userVehicles={userVehicles}
+            onVehicleAdded={handleVehicleAdded}
             lang={lang}
           />
         )}
@@ -163,6 +193,14 @@ export const App: React.FC = () => {
             initialOrigin={planOrigin}
             initialDest={planDest}
             initialVehicle={planVehicle}
+            initialMileage={planMileage}
+            userVehicles={userVehicles}
+            onVehicleAdded={handleVehicleAdded}
+            onRouteChange={(o, d) => {
+              setPlanOrigin(o);
+              setPlanDest(d);
+            }}
+            onOpenHighwayAssist={() => setCurrentTab('assist')}
             lang={lang}
           />
         )}
@@ -174,7 +212,17 @@ export const App: React.FC = () => {
           />
         )}
 
-        {currentTab === 'assist' && <AssistView lang={lang} />}
+        {currentTab === 'assist' && (
+          <AssistView
+            origin={planOrigin}
+            destination={planDest}
+            onUpdateRoute={(o, d) => {
+              setPlanOrigin(o);
+              setPlanDest(d);
+            }}
+            lang={lang}
+          />
+        )}
 
         {currentTab === 'doctor' && (
           <DoctorView
@@ -183,7 +231,13 @@ export const App: React.FC = () => {
           />
         )}
 
-        {currentTab === 'guardian' && <GuardianView lang={lang} />}
+        {currentTab === 'guardian' && (
+          <GuardianView
+            lang={lang}
+            userVehicles={userVehicles}
+            activeRouteLabel={planOrigin && planDest ? `${planOrigin} → ${planDest}` : ''}
+          />
+        )}
 
         {currentTab === 'community' && <CommunityView lang={lang} />}
 
@@ -196,7 +250,6 @@ export const App: React.FC = () => {
         {currentTab === 'admin' && isAdmin && <AdminView lang={lang} />}
       </main>
 
-      {/* Editorial Footer */}
       <footer className="bg-forest-950 text-sandstone-300 border-t border-forest-800 py-12 px-4 sm:px-6 lg:px-8 mt-16 pb-24 lg:pb-12 text-xs">
         <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-8">
           <div className="space-y-3">
@@ -230,7 +283,7 @@ export const App: React.FC = () => {
               <li><button onClick={() => setCurrentTab('plan')} className="hover:text-white">Safar Plan & Fuel Calculator</button></li>
               <li><button onClick={() => setCurrentTab('assist')} className="hover:text-white">Safar Assist Highway Corridor</button></li>
               <li><button onClick={() => setCurrentTab('doctor')} className="hover:text-white">Safar Doctor (Offline Diagnostics)</button></li>
-              <li><button onClick={() => setCurrentTab('guardian')} className="hover:text-white">Safar Guardian (Emergency 112)</button></li>
+              <li><button onClick={() => setCurrentTab('guardian')} className="hover:text-white">Safar Guardian (Vehicle Collision SOS)</button></li>
             </ul>
           </div>
 
@@ -247,7 +300,7 @@ export const App: React.FC = () => {
           <div className="space-y-2">
             <span className="font-bold uppercase tracking-wider text-ivory-100 block">Safety & Integrity</span>
             <p className="text-sandstone-400 text-[11px] leading-relaxed">
-              India Unified Emergency Reference: <strong>112</strong>. Automated external dispatch is configured in safe simulation mode until verified authority credentials are provided.
+              India Emergency Numbers: <strong>112</strong> (Unified) · <strong>108</strong> (Ambulance) · <strong>100</strong> (Police). Connect your car or bike in Guardian for collision alerts.
             </p>
             <div className="pt-2">
               <span className="bg-forest-900 border border-forest-700 px-2.5 py-1 rounded text-[11px] text-terracotta-400 font-bold block">
@@ -267,7 +320,6 @@ export const App: React.FC = () => {
         </div>
       </footer>
 
-      {/* Zero Data-Leak Hack-Proof Account Modal */}
       <AccountSecurityModal
         isOpen={isAccountModalOpen}
         onClose={() => setIsAccountModalOpen(false)}

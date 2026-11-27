@@ -114,3 +114,95 @@ def send_password_reset_email(to_email: str, full_name: str, code: str) -> Dict[
 
     logger.warning("Email provider not configured in production (set RESEND_API_KEY or SMTP_*).")
     return {"sent": False, "provider": "unconfigured"}
+
+
+def send_sos_emergency_email(
+    to_email: str,
+    contact_name: str,
+    traveller_name: str,
+    lat: float,
+    lng: float,
+    location_name: str,
+    vehicle_info: str,
+    reason: str = "Vehicle Collision / Road SOS",
+) -> Dict[str, Any]:
+    """Dispatches a real SOS alert email with live Google Maps GPS coordinates to an emergency contact."""
+    maps_link = f"https://www.google.com/maps?q={lat:.6f},{lng:.6f}"
+    subject = f"URGENT SOS ALERT: {traveller_name} needs road assistance"
+    plain_text = (
+        f"URGENT SAFAR GUARDIAN SOS ALERT\n\n"
+        f"Hello {contact_name},\n"
+        f"{traveller_name} triggered an emergency alert ({reason}).\n"
+        f"Vehicle: {vehicle_info}\n"
+        f"Location: {location_name}\n"
+        f"Live GPS Coordinates: {lat:.6f}, {lng:.6f}\n"
+        f"Open Live Map: {maps_link}\n\n"
+        f"India Emergency Numbers: Police 100 | Ambulance 108 | Unified Emergency 112"
+    )
+    html_body = f"""
+    <div style="font-family:Arial,sans-serif;background:#FEF2F2;padding:24px;color:#18251D;">
+      <div style="max-width:520px;margin:0 auto;background:#FFFFFF;border:2px solid #DC2626;border-radius:16px;overflow:hidden;">
+        <div style="background:#DC2626;color:#FFFFFF;padding:20px 24px;">
+          <h2 style="margin:0;font-size:20px;">URGENT SAFAR GUARDIAN SOS</h2>
+          <p style="margin:4px 0 0;font-size:12px;">{reason}</p>
+        </div>
+        <div style="padding:24px;font-size:14px;line-height:1.6;">
+          <p>Hello <strong>{contact_name}</strong>,</p>
+          <p><strong>{traveller_name}</strong> needs immediate roadside emergency help.</p>
+          <ul>
+            <li><strong>Vehicle:</strong> {vehicle_info}</li>
+            <li><strong>Location:</strong> {location_name}</li>
+            <li><strong>GPS:</strong> {lat:.6f}, {lng:.6f}</li>
+          </ul>
+          <p style="margin:20px 0;">
+            <a href="{maps_link}" style="background:#DC2626;color:#FFFFFF;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold;">
+              Open Live GPS Location on Google Maps
+            </a>
+          </p>
+          <p style="font-size:12px;color:#475569;">India Emergency Numbers: <strong>112</strong> (Unified) · <strong>108</strong> (Ambulance) · <strong>100</strong> (Police)</p>
+        </div>
+      </div>
+    </div>
+    """
+
+    if settings.RESEND_API_KEY:
+        try:
+            payload = json.dumps({
+                "from": settings.SMTP_FROM,
+                "to": [to_email],
+                "subject": subject,
+                "html": html_body,
+                "text": plain_text,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://api.resend.com/emails",
+                data=payload,
+                headers={
+                    "Authorization": f"Bearer {settings.RESEND_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                if 200 <= resp.status < 300:
+                    return {"sent": True, "provider": "resend"}
+        except Exception:
+            return {"sent": False, "provider": "resend"}
+
+    if settings.SMTP_HOST and settings.SMTP_USER and settings.SMTP_PASS:
+        try:
+            msg = MIMEMultipart("alternative")
+            msg["Subject"] = subject
+            msg["From"] = settings.SMTP_FROM
+            msg["To"] = to_email
+            msg.attach(MIMEText(plain_text, "plain", "utf-8"))
+            msg.attach(MIMEText(html_body, "html", "utf-8"))
+            with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=8) as server:
+                server.starttls()
+                server.login(settings.SMTP_USER, settings.SMTP_PASS)
+                server.sendmail(settings.SMTP_USER, [to_email], msg.as_string())
+            return {"sent": True, "provider": "smtp"}
+        except Exception:
+            return {"sent": False, "provider": "smtp"}
+
+    return {"sent": False, "provider": "sms_whatsapp_ready"}
