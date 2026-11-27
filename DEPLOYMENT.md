@@ -1,47 +1,56 @@
-# Deploying Safar (सफ़र) to GitHub & Vercel (Free HTTPS Worldwide)
+# Deploying Safar (सफ़र) to GitHub & Vercel
 
-Safar is configured as a **Full-Stack Vercel + GitHub** project (`vercel.json` + `api/index.py` + React Vite PWA) and also supports Docker/Render deployment.
+Safar is configured as a **Full-Stack Vercel + Neon PostgreSQL** application (`vercel.json` + `api/index.py` + React Vite PWA) and also supports Docker Compose and Render deployments.
+
+- **Live Production App:** [https://mysafar.vercel.app](https://mysafar.vercel.app)
 
 ---
 
-## Step 1 — Push to a Private GitHub Repository (1 Minute)
+## Step 1 — Push to GitHub
 
-Sensitive files (`.env`, `safar.db`, `.venv/`, `.tools/`, keys, logs) are already hidden by `.gitignore` and will **never** be uploaded.
+Sensitive files (`.env`, `.env.local`, `.vercel/`, `safar.db`, `.venv/`, `.tools/`, `node_modules/`, keys, and logs) are excluded via `.gitignore` and will never be uploaded.
 
-1. Create a new **Private** repository named `safar` at [github.com/new](https://github.com/new).
-2. Inside `C:\Users\mishr\OneDrive\Desktop\safar`, run:
-   ```powershell
+1. Create a new repository named `safar` at [github.com/new](https://github.com/new).
+2. From the repository root, connect and push:
+   ```bash
    git remote add origin https://github.com/<YOUR-GITHUB-USERNAME>/safar.git
+   git branch -M main
    git push -u origin main
    ```
 
 ---
 
-## Step 2 — Deploy Live on Vercel (2 Minutes, Free HTTPS)
+## Step 2 — Connect GitHub to Vercel & Configure Environment Variables
 
-1. Go to [vercel.com](https://vercel.com) → Sign in with GitHub → **Add New Project** → Import your `safar` repo.
-2. Vercel automatically detects `vercel.json` (builds the React PWA + mounts the Python FastAPI backend at `/api/*`).
-3. Before clicking **Deploy**, add these **Environment Variables** in Vercel:
-   - `ENVIRONMENT` = `production`
-   - `SECRET_KEY` = *(paste a random 64-character string, e.g. from `python -c "import secrets; print(secrets.token_hex(32))"`)
-   - `ALLOWED_ORIGINS` = `https://<your-project>.vercel.app`
-   - `DATABASE_URL` = *(Free managed PostgreSQL connection string from [neon.tech](https://neon.tech) or Vercel Storage Postgres so user accounts persist permanently!)*
-4. **Enable Real "Forgot Password" Emails** (choose either free option):
-   - **Option A — Resend (Free 3,000 emails/month at [resend.com](https://resend.com))**:
-     - `RESEND_API_KEY` = `re_...`
-     - `SMTP_FROM` = `Safar Security <onboarding@resend.dev>` *(or your verified domain)*
-   - **Option B — Gmail App Password (Free)**:
+1. Open [vercel.com](https://vercel.com) → **Add New Project** (or **Existing Project → Settings → Git**) and import your `safar` GitHub repository so every push to `main` deploys automatically.
+2. Vercel detects `vercel.json`, builds the React PWA into `public/` and `services/api/app/static/`, and deploys the Python 3.12 FastAPI serverless function (`api/index.py`) using `requirements.txt` (including `psycopg[binary]` for Neon PostgreSQL).
+3. Configure these **Environment Variables** in Vercel (**Settings → Environment Variables**):
+
+   | Variable | Value / Notes |
+   | :--- | :--- |
+   | `ENVIRONMENT` | `production` |
+   | `SECRET_KEY` | Random 64-char hex string (`python -c "import secrets; print(secrets.token_hex(32))"`) |
+   | `ALLOWED_ORIGINS` | `https://mysafar.vercel.app` *(or your custom domain)* |
+   | `APP_PUBLIC_URL` | `https://mysafar.vercel.app` |
+   | `DATABASE_URL` | Managed PostgreSQL URL (Neon via Vercel Storage Integration) |
+
+4. **Enable Real "Forgot Password" Recovery Emails** (choose either option):
+   - **Option A — Gmail App Password (Free, no custom domain required):**
      - `SMTP_HOST` = `smtp.gmail.com`
      - `SMTP_PORT` = `587`
      - `SMTP_USER` = `yourgmail@gmail.com`
      - `SMTP_PASS` = *(16-character Google App Password)*
      - `SMTP_FROM` = `Safar Security <yourgmail@gmail.com>`
-5. Click **Deploy**. In ~60 seconds, Safar is live worldwide on mobile & laptop browsers with automatic HTTPS (e.g. `https://mysafar-app.vercel.app`)!
+   - **Option B — Resend API (Requires a verified custom domain):**
+     - `RESEND_API_KEY` = `re_...`
+     - `SMTP_FROM` = `Safar Security <no-reply@yourdomain.com>`
+
+5. Click **Deploy** (or run `npx vercel deploy --prod` locally). Verify health at `/api/v1/admin/health`.
 
 ---
 
-## Step 3 — Custom Domain & Google Search Indexing
+## Step 3 — Custom Domain & Search Indexing (Optional)
 
-- **Free Domain**: Vercel gives you a free HTTPS subdomain (`https://<available-name>.vercel.app`) automatically.
-- **Custom `.com` / `.in` Domain**: `.com` and `.in` domains are paid ICANN registrations (never free, and `mysafar.com` is already taken). To attach your own domain (e.g. `safarroad.in`, `getsafar.in`, `mysafarapp.com`), purchase it at Cloudflare Registrar / Namecheap / GoDaddy and add it in **Vercel → Settings → Domains**, then update `ALLOWED_ORIGINS` and `apps/web/public/sitemap.xml`.
-- **Google Search Indexing**: Verify your live URL in [Google Search Console](https://search.google.com/search-console) and submit `/sitemap.xml`.
+- **Free HTTPS Domain:** `https://mysafar.vercel.app` is provisioned automatically with TLS.
+- **Custom Domain:** Add your purchased `.in` / `.com` domain in **Vercel → Settings → Domains**, then update `ALLOWED_ORIGINS`, `APP_PUBLIC_URL`, and `apps/web/public/sitemap.xml`.
+- **Google Search Console:** Verify ownership and submit `/sitemap.xml`.
