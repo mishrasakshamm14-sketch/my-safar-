@@ -7,7 +7,7 @@ import './index.css'
 // Register PWA Service Worker for offline capability
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch((err) => {
+    navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch((err) => {
       console.log('ServiceWorker registration optional notice:', err);
     });
   });

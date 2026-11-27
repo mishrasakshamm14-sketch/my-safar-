@@ -16,10 +16,11 @@
 
 ---
 
-## Live Production Deployment
+## Live Production Deployments
 
-- **Web App (PWA):** [https://mysafar.vercel.app](https://mysafar.vercel.app)
-- **Health Check:** [https://mysafar.vercel.app/api/v1/admin/health](https://mysafar.vercel.app/api/v1/admin/health)
+- **Vercel Full-Stack PWA:** [https://mysafar.vercel.app](https://mysafar.vercel.app)
+- **GitHub Pages Mirror:** [https://mishrasakshamm14-sketch.github.io/my-safar-/](https://mishrasakshamm14-sketch.github.io/my-safar-/)
+- **API Health Check:** [https://mysafar.vercel.app/api/v1/admin/health](https://mysafar.vercel.app/api/v1/admin/health)
 - **Database:** Managed Neon PostgreSQL (`psycopg` v3 + SQLAlchemy 2.0)
 
 > **Privacy First:** Safar enforces a strict private login gate on first visit. Every user starts with a clean personal workspace (zero hardcoded demo trips or mock vehicles) isolated by JWT authentication and Bcrypt-12 password hashing.
